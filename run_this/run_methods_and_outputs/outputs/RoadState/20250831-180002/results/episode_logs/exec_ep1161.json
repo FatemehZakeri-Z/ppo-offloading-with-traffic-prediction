@@ -1,0 +1,58 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 0,
+    "rho": 1.0,
+    "delay": 26.488030255463116,
+    "dropped": 1,
+    "finish_local": 0.0,
+    "finish_remote": 26.488030255463116,
+    "finish_time": 26.488030255463116,
+    "deadline": 12.0
+  },
+  {
+    "t": 2.0,
+    "task_id": 1,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 0,
+    "rho": 1.0,
+    "delay": 52.209409706966106,
+    "dropped": 1,
+    "finish_local": 0.0,
+    "finish_remote": 54.209409706966106,
+    "finish_time": 54.209409706966106,
+    "deadline": 13.0
+  },
+  {
+    "t": 4.0,
+    "task_id": 2,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 0,
+    "rho": 0.0,
+    "delay": 0.7709344648064782,
+    "dropped": 0,
+    "finish_local": 4.770934464806478,
+    "finish_remote": 0.0,
+    "finish_time": 4.770934464806478,
+    "deadline": 13.0
+  },
+  {
+    "t": 6.0,
+    "task_id": 5,
+    "node": "local",
+    "mode": "local",
+    "rsu_id": null,
+    "rho": 0.0,
+    "delay": 0.9857250019627068,
+    "dropped": 1,
+    "finish_local": 6.985725001962707,
+    "finish_remote": 0.0,
+    "finish_time": 6.985725001962707,
+    "deadline": 6.0
+  }
+]
