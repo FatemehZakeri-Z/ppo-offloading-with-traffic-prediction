@@ -382,47 +382,85 @@ class RoadState(gym.Env):
         rate = B * np.log2(1.0 + snr)
         return float(max(rate, self._config.cloud_min_uplink_bps))
 
+    #
+    # def _estimate_rsu_delays(self, task, now: float):
+    #     """
+    #     تخمین تاخیر اجرای کامل تسک روی هر RSU (ρ=1) بدون در نظر گرفتن DAG parents.
+    #     خروجی: لیستی به طول M (تعداد RSUها) از delayهای تقریبی بر حسب ثانیه.
+    #     """
+    #     delays = []
+    #     input_MB = float(task.get_input_size())
+    #     output_MB = float(task.get_output_size())
+    #     difficulty = float(task.get_difficulty())
+    #
+    #     vehicle = self._vehicle_list.get_vehicle_list()[0]
+    #
+    #     for j, rsu in enumerate(self._rsu_list.get_rsu_list()):
+    #         # توان محاسباتی RSU
+    #         f_j = float(rsu.get_rsu_compute_speed())  # MB/s
+    #
+    #         # بار صف فعلی این RSU (جمع زمان‌های اجرای تسک‌های در صف)
+    #         queue = self.rsu_queues.get(j, [])
+    #         queue_load = sum(float(et) for (et, _, _) in queue)  # ثانیه
+    #
+    #         # نرخ آپلینک با در نظر گرفتن scale مخصوص این RSU
+    #         try:
+    #             rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, j, now)
+    #         except Exception:
+    #             rate_up = self._config.bandwidth_hz  # fallback
+    #
+    #         rate_down = float(self._config.download_rate_edge_bps)
+    #
+    #         size_up_bits = input_MB * self._config.MB_to_bits
+    #         size_down_bits = output_MB * self._config.MB_to_bits
+    #
+    #         T_upload = size_up_bits / max(rate_up, 1e-6)
+    #         T_down   = size_down_bits / max(rate_down, 1e-6)
+    #         T_exec   = (difficulty * input_MB) / max(f_j, 1e-6)
+    #         T_queue  = queue_load
+    #
+    #         D_est = T_upload + T_queue + T_exec + T_down
+    #         delays.append(float(D_est))
+    #
+    #     return delays
+    def _estimate_rsu_delays(self, task, now: float, rho_ref: float = 1.0):
+        """
+        تخمین تاخیر اجرای تسک فعلی روی هر RSU با استفاده از همان منطق دقیق
+        `_compute_times_partial` (DAG + EDF + صف واقعی).
 
-    def _estimate_rsu_delays(self, task, now: float):
+        پارامتر:
+            rho_ref: نسبت فرضی offload برای تخمین (پیش‌فرض: ۱ → full offloading)
+        خروجی:
+            لیست طول M از delay تقریبی (بر حسب ثانیه) برای هر RSU.
         """
-        تخمین تاخیر اجرای کامل تسک روی هر RSU (ρ=1) بدون در نظر گرفتن DAG parents.
-        خروجی: لیستی به طول M (تعداد RSUها) از delayهای تقریبی بر حسب ثانیه.
-        """
+        # "برای هر RSU، پیش از تصمیم‌گیری عامل RL، تأخیر اجرای تسک جدید توسط همان مدل زمان‌بندی که برای شبیه‌سازی واقعـی استفاده می‌شود،"
+        #  " تخمین زده می‌شود. این تخمین شامل زمان‌های بارگذاری، انتظار در صف، اجرا و دریافت پاسخ است و"
+        #  " در نظر گرفتن وابستگی‌های DAG و سیاست زمان‌بندی EDF در صف RSU را نیز شامل می‌شود. بدین منظور،"
+        #  " برای هر RSU، تابع _compute_times_partial با فرض اجرای کامل تسک روی آن RSU (ρ=1) فراخوانی شده و"
+        #  " اختلاف زمان پایان و زمان کنونی به عنوان تأخیر تقریبی RSU در نظر گرفته می‌شود."
+        #  " این مقدار یک کران بالای معقول برای تأخیر ریموت محسوب شده و در بُردار حالت به عامل RL گزارش می‌شود تا"
+        #  " بتواند تصمیم‌های offloading را با آگاهی از وضعیت ترافیک و بار پردازشی RSUها اتخاذ کند."
+
+
         delays = []
-        input_MB = float(task.get_input_size())
-        output_MB = float(task.get_output_size())
-        difficulty = float(task.get_difficulty())
+        M = self._get_rsu_number()
 
-        vehicle = self._vehicle_list.get_vehicle_list()[0]
+        for j in range(M):
+            tdict = self._compute_times_partial(task, mode="rsu", rsu_id=j,
+                                                rho=rho_ref, now=now)
 
-        for j, rsu in enumerate(self._rsu_list.get_rsu_list()):
-            # توان محاسباتی RSU
-            f_j = float(rsu.get_rsu_compute_speed())  # MB/s
+            if tdict.get("illegal", False):
+                # اگر به هر دلیل (مثلاً آماده نبودن والدها) غیرمجاز بود، تخمین را +∞ می‌گذاریم
+                delays.append(float("inf"))
+                continue
 
-            # بار صف فعلی این RSU (جمع زمان‌های اجرای تسک‌های در صف)
-            queue = self.rsu_queues.get(j, [])
-            queue_load = sum(float(et) for (et, _, _) in queue)  # ثانیه
-
-            # نرخ آپلینک با در نظر گرفتن scale مخصوص این RSU
-            try:
-                rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, j, now)
-            except Exception:
-                rate_up = self._config.bandwidth_hz  # fallback
-
-            rate_down = float(self._config.download_rate_edge_bps)
-
-            size_up_bits = input_MB * self._config.MB_to_bits
-            size_down_bits = output_MB * self._config.MB_to_bits
-
-            T_upload = size_up_bits / max(rate_up, 1e-6)
-            T_down   = size_down_bits / max(rate_down, 1e-6)
-            T_exec   = (difficulty * input_MB) / max(f_j, 1e-6)
-            T_queue  = queue_load
-
-            D_est = T_upload + T_queue + T_exec + T_down
-            delays.append(float(D_est))
+            d = float(tdict["finish_time"] - now)
+            if d < 0:
+                d = 0.0
+            delays.append(d)
 
         return delays
+
 
     def _compute_times_partial(self, task, mode: str, rsu_id: int, rho: float, now: float):
         """
