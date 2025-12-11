@@ -2,44 +2,36 @@
 from typing import Tuple, Optional
 import numpy as np
 
-def pick_best_full(env) -> Tuple[str, Optional[int], float]:
-    """
-    از توابع داخلی env برای تخمین تاخیر/اتمام استفاده می‌کند و بهترین حالت full را برمی‌گرداند.
-    خروجی: (mode, rsu_id, rho) که rho=1 برای ریموت و rho=0 برای لوکال
-    """
-    now = float(env._timeslot.get_now())
+def pick_best_full(env):
+    dt = getattr(env._config, "time_slot_dt", 1.0)
+    now_slots = float(env._timeslot.get_now())
+    now = now_slots * dt  # زمان واقعی بر حسب ثانیه
+
     task = env._application.functions[env._current_task_idx]
 
-    # حالت local (در _compute_times_partial وقتی mode='local' باشد rho نادیده گرفته و 0 می‌شود)
     d_local = env._compute_times_partial(task, "local", None, rho=0.0, now=now)
-    best_mode, best_rsu, best_ft, best_rho = "local", None, d_local["finish_time"], 0.0
 
-    # همه RSU ها، full-remote یعنی rho=1.0
     M = env._get_rsu_number()
+    best_mode, best_rsu, best_ft, best_rho = "local", None, d_local["finish_time"], 0.0
     for j in range(M):
         d_rsu = env._compute_times_partial(task, "rsu", j, rho=1.0, now=now)
         if d_rsu["finish_time"] < best_ft:
             best_mode, best_rsu, best_ft, best_rho = "rsu", j, d_rsu["finish_time"], 1.0
 
-    # کلود full-remote
     d_cloud = env._compute_times_partial(task, "cloud", None, rho=1.0, now=now)
     if d_cloud["finish_time"] < best_ft:
         best_mode, best_rsu, best_ft, best_rho = "cloud", None, d_cloud["finish_time"], 1.0
 
-    # اگر خواستی اولویت بده به گزینه‌های زیر deadline:
-    ddl = float(task.get_deadline())
-    # اگر هیچکدام زیر deadline نبود، همینی که هست را می‌گیریم؛
-    # ولی اگر حداقل یک زیر ddl بود، از میان آن‌ها مینیمم را برمی‌داریم:
+    # ددلاین بر حسب ثانیه
+    ddl = float(task.get_deadline()) * dt
+
     candidates = []
-    # local
     if d_local["finish_time"] <= ddl:
         candidates.append(("local", None, 0.0, d_local["finish_time"]))
-    # rsu
     for j in range(M):
         d_rsu = env._compute_times_partial(task, "rsu", j, rho=1.0, now=now)
         if d_rsu["finish_time"] <= ddl:
             candidates.append(("rsu", j, 1.0, d_rsu["finish_time"]))
-    # cloud
     if d_cloud["finish_time"] <= ddl:
         candidates.append(("cloud", None, 1.0, d_cloud["finish_time"]))
 

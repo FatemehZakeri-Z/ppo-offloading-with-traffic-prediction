@@ -2,34 +2,19 @@ import copy
 import random
 import time
 from typing import Optional, Union, List, Tuple
-import gym
 import numpy as np
-from gym import spaces
-from gym.core import RenderFrame, ObsType
 from envs import config
 from envs.dataStruct import VehicleList, RSUList, TimeSlot, Function, CacheStatus, Application, generate_random_application
-from traffic_predictor import TrafficPredictor
-try:
-    import gymnasium as gym
-    from gymnasium import spaces
-    from gymnasium.core import RenderFrame, ObsType
-except ImportError:
-    import gym
-    from gym import spaces
-    from gym.core import RenderFrame, ObsType
-
 import gymnasium as gym
 from gymnasium import spaces
 from gymnasium.core import RenderFrame, ObsType
-
-
 from tools.eval.predictor import CSVPlaybackPredictor
 from pathlib import Path
 
 
-
 class RoadState(gym.Env):
     """updating"""
+    _rsu_list: RSUList
 
     def __init__(
             self,
@@ -39,15 +24,11 @@ class RoadState(gym.Env):
             rsu_list: Optional[RSUList] = None,
             function: Optional[Function] = None,
             cache_status: Optional[CacheStatus] = None,
-            
-            
     ):
-        self.traffic_predictor = TrafficPredictor(
-            model_path="../lstm_traffic_model.pt",
-            scaler_path="../scaler.pkl"
-        )
-        self.recent_flows = [150.0] * 12
 
+        self.recent_flows = [150.0] * 12
+        self._rsu_local_weight = []
+        self.bandwidth_scale_per_rsu = []
         self.request_history = []
         self.popularity = [0.0] * 20
         self.last_popularity = self.popularity
@@ -74,12 +55,8 @@ class RoadState(gym.Env):
             self._cache_matrix = CacheStatus(rsu_number=self._config.rsu_number,
                                              max_function_kind=self._config.max_function_kind)
 
-
-        # self._application = generate_random_application(num_tasks=5, seed=int(time.time()))
         self._application = generate_random_application(num_tasks=10, seed=int(time.time()))
-
-        self._current_task_idx = None  # برای نگه‌داری index تسکی که agent باید درباره‌اش تصمیم بگیره
-
+        self._current_task_idx = None
         if vehicle_list is None:
             self._vehicle_list: VehicleList = VehicleList(
                 vehicle_number=self._config.start_vehicle_number,
@@ -112,13 +89,10 @@ class RoadState(gym.Env):
         else:
             self._rsu_list = rsu_list
 
-        self.delay_per_episode = []  # ذخیره میانگین delay هر اپیزود
-        self.current_episode_delays = []  # ذخیره delay همه تسک‌های یک اپیزود فعلی
-        # ------------------------------------------------------------
-        # self.action_space = spaces.Discrete(self._config.action_size)
+        self.delay_per_episode = []
+        self.current_episode_delays = []
         self.K_rho = 5  # سطوح نسبت
         self.action_space = spaces.Discrete((self._get_rsu_number() + 2) * self.K_rho)
-
         extra_dims = 3  # سرعت، فاصله، deadline
         self.observation_space = spaces.Box(
             low=np.append(self._config.low, [-1e6]*extra_dims),
@@ -129,24 +103,15 @@ class RoadState(gym.Env):
         self.state = None
         self.seed = int(time.time())
         self.reward = 0
-
         self.last_hit_reward = 0
-
-        # self.last_delay = 0.0
-
         self.total_tasks_in_episode = 0
         self.dropped_tasks_in_episode = 0
         self.dropped_ratio_per_episode = []
-
-        # صف منطقی برای RSUها: [(exec_time, deadline, task_id)]
         self.rsu_queues = {j: [] for j in range(self._get_rsu_number())}
-        self.exec_trace = []  # لاگ اجرای تسک‌ها در اپیزود
-        self.queue_snapshots = []  # اسنپ‌شات صف RSU بعد از هر اکشن
-
-        # هر آیتم: (exec_time, deadline, task_id)
+        self.exec_trace = []
+        self.queue_snapshots = []
 
         try:
-            # اول ماهانه، اگر نبود یک‌روزه
             pred_csv = Path(r"E:\PPO-new\tools\data_prep\out\d07_2018_08\pred_month.csv")
             if not pred_csv.exists():
                 pred_csv = Path(r"E:\PPO-new\tools\data_prep\out\d07_2018_08\pred_one_day.csv")
@@ -156,21 +121,20 @@ class RoadState(gym.Env):
             self.pred = None
             print(f"[WARN] predictor offline: {e}")
 
-
-
         self._t_idx = 0
         self.predicted_flow = 0.0
         self.bandwidth_scale = 1.0
-
-        # برای نمودار اپیزود:
+        if self.pred is not None:
+            self.bandwidth_scale = float(np.clip(self.pred.get_bandwidth_scale(self._t_idx, beta=0.6), 0.8, 1.1))
         self.flow_trace = []
         self.scale_trace = []
-
-        # بعد از تعریف self.flow_trace و self.scale_trace:
-        self.flow_pred_trace = []  # پیش‌بینی
-        self.flow_true_trace = []  # واقعی (اگر در CSV موجود باشد)
-
+        self.flow_pred_trace = []
+        self.flow_true_trace = []
         self.reset()
+        self._obs_len = len(self.state)
+        self.observation_space = spaces.Box(
+            low=-1e9, high=1e9, shape=(self._obs_len,), dtype=np.float32
+        )
 
     def reset(
             self,
@@ -181,6 +145,7 @@ class RoadState(gym.Env):
     ) -> Union[ObsType, Tuple[ObsType, dict]]:
 
         self.last_delay = 0.0
+        self._printed_tasks = set()
 
         self._timeslot.reset()
 
@@ -197,16 +162,13 @@ class RoadState(gym.Env):
         total = sum(self.road_heat)
         self.road_heat = [heat / total for heat in self.road_heat]
         self.last_road_heat = self.road_heat
-
-        # self._application = generate_random_application(num_tasks=5, seed=seed or int(time.time()))
         self._application = generate_random_application(num_tasks=10, seed=int(time.time()))
-
-        now = self._timeslot.get_now()
-        ready_tasks = self._application.get_ready_tasks(now)
-
-        self._current_task_idx = ready_tasks[0]  # فقط اولین تسک آماده
+        now_slots = self._timeslot.get_now()
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        ready_tasks = self._application.get_ready_tasks(now_slots * dt)
+        self._current_task_idx = ready_tasks[0]
+        self._current_task_idx = ready_tasks[0]
         task: Function = self._application.functions[self._current_task_idx]
-
         self._rsu_list = RSUList(
             rsu_number=self._config.rsu_number,
             max_task_number=self._config.max_rsu_task_number,
@@ -231,14 +193,23 @@ class RoadState(gym.Env):
             min_task_data_size=self._config.min_task_data_size,
             seed=self._config.vehicle_seed
         )
-        # در reset() بعد از ساخت RSUList/VehicleList:
+
+        self._rsu_local_weight = []
+        road_len = float(self._config.road_range)
+        for rsu in self._rsu_list.get_rsu_list():
+            x = rsu.get_position() / max(road_len, 1e-6)
+            # مثال: RSUهای وسط جاده وزن بالاتر می‌گیرند
+            w_j = 0.5 + 0.5 * (1.0 - abs(2.0 * x - 1.0))  # بین 0.5 تا 1
+            self._rsu_local_weight.append(float(w_j))
+
+        # --- مقدار اولیه scale برای هر RSU (بدون ترافیک) ---
+        self.bandwidth_scale_per_rsu = [1.0 for _ in range(self._get_rsu_number())]
         self.rsu_queues = {j: [] for j in range(self._get_rsu_number())}
         self.exec_trace = []
         self.queue_snapshots = []
         self.current_episode_delays = []
         self.total_tasks_in_episode = self._application.n_tasks
         self.dropped_tasks_in_episode = 0
-
         obs_1 = [
             task.get_input_size(),
             task.get_difficulty(),
@@ -267,8 +238,15 @@ class RoadState(gym.Env):
                        - self._rsu_list.get_rsu_number() - 1):
             obs_7.append(self._config.threshold_datasize)
         
-        self.predicted_flow = 0.0  
+        self.predicted_flow = 0.0
         obs_8 = [self.predicted_flow]
+
+        # ---  تخمین delay هر RSU برای همین تسک در لحظه‌ی فعلی ---
+        now_slots = float(self._timeslot.get_now())
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        now_sec = now_slots * dt
+        rsu_delays = self._estimate_rsu_delays(task, now_sec)  # طول = تعداد RSU
+        obs_9 = rsu_delays
 
         Vehicle = self._vehicle_list.get_vehicle_list()[0]
         vehicle_speed = Vehicle.get_speed()
@@ -278,31 +256,9 @@ class RoadState(gym.Env):
         for rsu in self._rsu_list.get_rsu_list():
             dist = abs(vehicle_position - rsu.get_position())
             if dist < min_distance:
-               min_distance = dist
+                min_distance = dist
 
-        task_deadline = task.get_deadline()
-
-        self.total_tasks_in_episode = self._application.n_tasks
-        self.dropped_tasks_in_episode = 0
-        # ------------------
-
-
-        obs_p_extra = [vehicle_speed, min_distance, task_deadline]
-        self.state = obs_1 + obs_2 + obs_3 + obs_4 + obs_5 + obs_6 + obs_7 + obs_8 + obs_p_extra
-
-        self.observation_space = spaces.Box(
-            low=-1e9, high=1e9, shape=(len(self.state),), dtype=np.float32
-        )
-
-        self._t_idx = 0  # یا:
-        # import numpy as np
-        # self._t_idx = np.random.randint(0, 288)  # اگر خواستی شروع تصادفی در روز
-        if self.pred is not None:
-            self.predicted_flow = self.pred.get_flow(self._t_idx)
-            self.bandwidth_scale = self.pred.get_bandwidth_scale(self._t_idx, beta=0.6)
-        else:
-            self.predicted_flow = 0.0
-            self.bandwidth_scale = 1.0
+        obs_p_extra = [vehicle_speed, min_distance]
 
         # تنظیم اندیس پیش‌بینی
         self._t_idx = 0
@@ -320,7 +276,29 @@ class RoadState(gym.Env):
         self.flow_true_trace = [actual0]  # ممکن است None باشد
         self.scale_trace = [float(self.bandwidth_scale)]
 
+        self.state = (
+                obs_1 + obs_2 + obs_3 + obs_4 + obs_5 + obs_6 + obs_7 +
+                obs_8 + obs_9 + obs_p_extra
+        )
+
+        self.observation_space = spaces.Box(
+            low=-1e9, high=1e9, shape=(len(self.state),), dtype=np.float32
+        )
+        self.state = self._ensure_obs_size(self.state)
+        # observation_space دیگر تغییر نمی‌دهیم چون با _obs_len قفل شده
         return np.array(self.state, dtype=np.float32)
+
+    def _ensure_obs_size(self, vec):
+        """بردار observation را به طول ثابت self._obs_len می‌رساند (pad/trim)."""
+        target = getattr(self, "_obs_len", len(vec))
+        L = len(vec)
+        if L < target:
+            # با threshold_datasize یا 0 پر کن؛ هر دو اوکی است. من از threshold_datasize استفاده می‌کنم.
+            pad_val = getattr(self._config, "threshold_datasize", 0.0)
+            vec = list(vec) + [pad_val] * (target - L)
+        elif L > target:
+            vec = list(vec)[:target]
+        return vec
 
     def _get_actual_flow(self, idx: int):
         """سعی می‌کنه مقدار واقعی flow را از CSVPlaybackPredictor بگیرد.
@@ -345,24 +323,6 @@ class RoadState(gym.Env):
                     continue
         return None
 
-    def map_scalar_to_pair(self, a: int):
-        """
-        نگاشت یک اکشن اسکالر به زوج (adep, adl)
-        adep ∈ {local, rsu_j, cloud} و adl ∈ {no_cache, rsu_k}
-        طرح پیشنهادی:
-        action_space = (M+2) * (M+1)
-        index = a ∈ [0 .. (M+2)*(M+1)-1]
-        adep = index // (M+1)   in [0..M+1]
-        adl  = index %  (M+1)   in [0..M]
-        """
-        M = self._get_rsu_number()
-        base = M + 1
-        total = (M + 2) * (M + 1)
-        a = int(a) % total
-        adep = a // base  # 0..M+1  (0:local, 1..M:rsu, M+1:cloud)
-        adl = a % base  # 0..M    (0:no-cache, 1..M:cache@rsu_k)
-        return adep, adl
-
     def decode_action(self, a: int):
         mode, rsu_id, rho = self._map_scalar_to_triplet(a)
         return mode, rsu_id, rho
@@ -381,7 +341,7 @@ class RoadState(gym.Env):
         else:
             return "cloud", None, float(rho)
 
-    def _v2i_uplink_rate_bps(self, vehicle, rsu, now_time: float) -> float:
+    def _v2i_uplink_rate_bps(self, vehicle, rsu, rsu_index: int, now_time: float) -> float:
         B = self._config.bandwidth_hz
         P = self._config.tx_power_w
         N0 = self._config.noise_power_w
@@ -391,12 +351,14 @@ class RoadState(gym.Env):
         # فاصله‌ی 1بعدی روی جاده
         d = abs(vehicle.get_position() - rsu.get_position()) + 1e-6
 
-        # مدل ساده داپلر (فِیدینگ ثابت با فاز متغیر) — |h|=1
-        # می‌تونیم بعداً ریلی/رایسین اضافه کنیم
+        # مدل ساده داپلر / فیدینگ
         h_abs = 1.0
 
-        # ↓↓↓ پهنای‌باند موثر با توجه به ازدحام پیش‌بینی‌شده
-        if hasattr(self, "bandwidth_scale"):
+        # --- NEW: استفاده از scale مخصوص همین RSU ---
+        if hasattr(self, "bandwidth_scale_per_rsu") and len(self.bandwidth_scale_per_rsu) > rsu_index:
+            B = B * float(self.bandwidth_scale_per_rsu[rsu_index])
+        elif hasattr(self, "bandwidth_scale"):
+            # سازگاری به عقب: اگر per-RSU نبود، حداقل global scale را اعمال کن
             B = B * float(self.bandwidth_scale)
 
         snr = (h_abs * h_abs * P) / (N0 * (d ** alpha))
@@ -404,132 +366,78 @@ class RoadState(gym.Env):
 
         return float(max(rate, 1e-6))
 
+    def _v2n_uplink_rate_bps(self, vehicle, now_time: float) -> float:
+        B = self._config.cloud_uplink_bandwidth_hz
+        P = self._config.tx_power_w
+        N0 = self._config.noise_power_w
+        alpha = self._config.cloud_pathloss_exp
 
-    def _compute_times(self, task, mode: str, rsu_id: int, now: float):
+        if hasattr(self, "bandwidth_scale"):
+            B = B * float(self.bandwidth_scale)
+
+        vehicle_pos = self._vehicle_list.get_vehicle_list()[0].get_position()
+        d = min(abs(vehicle_pos - rsu.get_position()) for rsu in self._rsu_list.get_rsu_list()) + 1e-6
+
+        snr = P / (N0 * (d ** alpha))
+        rate = B * np.log2(1.0 + snr)
+        return float(max(rate, self._config.cloud_min_uplink_bps))
+
+
+    def _estimate_rsu_delays(self, task, now: float):
         """
-        خروجی: dict
-          s_upload, s_off, s_queue, s_exec, s_down, s_comp, finish_time
+        تخمین تاخیر اجرای کامل تسک روی هر RSU (ρ=1) بدون در نظر گرفتن DAG parents.
+        خروجی: لیستی به طول M (تعداد RSUها) از delayهای تقریبی بر حسب ثانیه.
         """
-        # 1) آماده‌سازی پارامترها
-        size_up_bits = float(task.get_input_size()) * self._config.MB_to_bits
-        size_down_bits = float(task.get_output_size()) * self._config.MB_to_bits
-        deadline = float(task.get_deadline())
-
-        # 2) آماده‌سازی آماده بودن والدها (معادلات 5 و 9)
-        s_ready_off = 0.0
-        s_ready_exec = 0.0
-        for p in range(self._application.n_tasks):
-            if self._application.dag[p][self._current_task_idx] == 1:
-                ft = self._application.completion_times[p]
-                if ft is None:
-                    # والد هنوز تمام نشده: محیط قبل از فراخوانی step این رو چک می‌کنه
-                    return {"illegal": True}
-                s_ready_off = max(s_ready_off, ft)
-                s_ready_exec = max(s_ready_exec, ft)
-
-        # 3) تعیین نرخ انتقال و سرعت محاسبات
-        if mode == "local":
-            rate_up = np.inf
-            rate_down = np.inf
-            f_cps = self._config.f_local_cps
-            s_upload = 0.0
-            s_down = 0.0
-            rho = 0.0
-            rho_eff = 0.0
-        elif mode == "rsu":
-            rsu = self._rsu_list.get_rsu_list()[rsu_id]
-            # نرخ uplink با شانون
-            vehicle = self._vehicle_list.get_vehicle_list()[0]  # ساده: خودرو 0 (می‌تونیم به ازای هر تسک هم نگه داریم)
-            rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, now)
-            rate_down = self._config.download_rate_edge_bps
-            f_cps = rsu.get_rsu_compute_speed()
-            s_upload = size_up_bits / rate_up
-            s_down = size_down_bits / rate_down
-        elif mode == "cloud":
-            # uplink به کلود: می‌تونی از نرخ RSU تخمین بزنی یا پارامتر جدا تعریف کنی
-            # rate_up = self._config.bandwidth_hz * 0.5  # مثال: نصف B
-            # rate_down = self._config.bandwidth_hz * 0.5
-            scale = float(getattr(self, "bandwidth_scale", 1.0))
-            rate_up = self._config.bandwidth_hz * scale * 0.5
-            rate_down = self._config.bandwidth_hz * scale * 0.5
-            f_cps = self._config.f_cloud_cps
-            s_upload = size_up_bits / max(rate_up, 1e-6)
-            s_down = size_down_bits / max(rate_down, 1e-6)
-        else:
-            raise ValueError(mode)
-
-        # 4) s_off طبق (7)
-        s_off = max(s_ready_off, now + s_upload)
-
-        # 5) زمان اجرای محاسبات (cycles/f)
-        # cycles را از difficulty*size به cycles نگاشت می‌کنیم
-        # cycles = float(task.get_difficulty()) * float(task.get_input_size()) * self._config.cycle_per_MB
-        # s_exec = cycles / max(f_cps, 1e-6)
-        # 5) زمان اجرای محاسبات با واحد سازگار MB/s
-        # قبلاً: cycles = difficulty * input_size * cycle_per_MB  -> s_exec = cycles / f_cps
-        # الان:  s_exec = (difficulty * input_size_MB) / compute_rate_MBps
+        delays = []
         input_MB = float(task.get_input_size())
+        output_MB = float(task.get_output_size())
         difficulty = float(task.get_difficulty())
 
-        if mode == "local":
-            vehicle = self._vehicle_list.get_vehicle_list()[0]
-            compute_MBps = float(vehicle.get_vehicle_compute_speed())
-        elif mode == "rsu":
-            compute_MBps = float(self._rsu_list.get_rsu_list()[rsu_id].get_rsu_compute_speed())
-        elif mode == "cloud":
-            compute_MBps = float(getattr(self._config, "cloud_compute_MBps", 500.0))
-        else:
-            compute_MBps = 1.0  # fallback
+        vehicle = self._vehicle_list.get_vehicle_list()[0]
 
-        s_exec = (difficulty * input_MB) / max(compute_MBps, 1e-6)
+        for j, rsu in enumerate(self._rsu_list.get_rsu_list()):
+            # توان محاسباتی RSU
+            f_j = float(rsu.get_rsu_compute_speed())  # MB/s
 
+            # بار صف فعلی این RSU (جمع زمان‌های اجرای تسک‌های در صف)
+            queue = self.rsu_queues.get(j, [])
+            queue_load = sum(float(et) for (et, _, _) in queue)  # ثانیه
 
-        # 6) صف RSU طبق (8) (فقط برای RSU)
-        if mode == "rsu":
-            # صف فعلی را کپی کن و تسک جدید را درج کن (deadline کوچک‌تر جلوتر)
-            queue = list(self.rsu_queues[rsu_id])  # [(exec_time, deadline, tid), ...]
-            # درج تسک جدید بصورت موقت برای محاسبه‌ی s_queue
-            tmp = queue + [(s_exec, deadline, self._current_task_idx)]
-            tmp.sort(key=lambda x: x[1])  # ترتیب با deadline
-            # موقعیت تسک جدید
-            pos = [i for i, (_, dl, tid) in enumerate(tmp) if tid == self._current_task_idx][-1]
-            s_queue = sum(tmp[i][0] for i in range(pos))
-        else:
-            s_queue = 0.0
+            # نرخ آپلینک با در نظر گرفتن scale مخصوص این RSU
+            try:
+                rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, j, now)
+            except Exception:
+                rate_up = self._config.bandwidth_hz  # fallback
 
-        # 7) اجرای واقعی با لحاظ s_exec_ready (9) و (11)
-        s_exec_start = max(s_ready_exec, s_off) + s_queue
-        s_exec_finish = s_exec_start + s_exec
+            rate_down = float(self._config.download_rate_edge_bps)
 
-        # 8) دانلود نتیجه (12) و s_comp (13)
-        finish_time = s_exec_finish + s_down
-        s_comp = (s_off - now) + s_queue + s_exec + s_down
+            size_up_bits = input_MB * self._config.MB_to_bits
+            size_down_bits = output_MB * self._config.MB_to_bits
 
-        return {
-            "illegal": False,
-            "s_upload": float(s_upload),
-            "s_off": float(s_off),
-            "s_queue": float(s_queue),
-            "s_exec": float(s_exec),
-            "s_down": float(s_down),
-            "s_comp": float(s_comp),
-            "finish_time": float(finish_time),
-            "deadline": deadline,
-        }
+            T_upload = size_up_bits / max(rate_up, 1e-6)
+            T_down   = size_down_bits / max(rate_down, 1e-6)
+            T_exec   = (difficulty * input_MB) / max(f_j, 1e-6)
+            T_queue  = queue_load
 
-    # --- PATCH: partial offloading time model ---
+            D_est = T_upload + T_queue + T_exec + T_down
+            delays.append(float(D_est))
+
+        return delays
+
     def _compute_times_partial(self, task, mode: str, rsu_id: int, rho: float, now: float):
         """
         ρ∈[0,1]: سهمِ اجرای 'ریموت' است. (1-ρ) روی لوکال اجرا می‌شود.
         finish_time = max(finish_local, finish_remote)  (اگر یکی صفر باشد یعنی آن شاخه وجود ندارد)
         """
-        # --- پایه‌ها ---
         input_MB = float(task.get_input_size())
         output_MB = float(task.get_output_size())
         difficulty = float(task.get_difficulty())
-        deadline = float(task.get_deadline())
+        # deadline = float(task.get_deadline())
+        deadline_slots = float(task.get_deadline())
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        deadline = deadline_slots * dt
 
-        # آماده بودن والدها (مثل قبل)
+        # آماده بودن والدها
         s_ready_exec = 0.0
         s_ready_off = 0.0
         for p in range(self._application.n_tasks):
@@ -557,14 +465,14 @@ class RoadState(gym.Env):
         elif mode == "rsu":
             rsu = self._rsu_list.get_rsu_list()[rsu_id]
             f_remote_MBps = float(rsu.get_rsu_compute_speed())
-            rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, now)
+            rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, rsu_id, now)
             rate_down = self._config.download_rate_edge_bps
         elif mode == "cloud":
-            f_remote_MBps = float(getattr(self._config, "cloud_compute_MBps", 500.0))
-            # از پارامتر ساده برای کلود استفاده می‌کنیم
             scale = float(getattr(self, "bandwidth_scale", 1.0))
-            rate_up = self._config.bandwidth_hz * scale * 0.5
-            rate_down = self._config.bandwidth_hz * scale * 0.5
+            vehicle = self._vehicle_list.get_vehicle_list()[0]
+            rate_up = self._v2n_uplink_rate_bps(vehicle, now)
+            rate_down = float(self._config.cloud_downlink_bps)
+            f_remote_MBps = float(self._config.cloud_compute_MBps)
         else:
             raise ValueError(mode)
 
@@ -658,7 +566,6 @@ class RoadState(gym.Env):
                 f"│  task {x.get('task_id'):>2} -> {where}  ρ={x.get('rho', 0):.2f}  delay={x.get('delay', 0):.3f}  {'DROP' if x.get('dropped') else 'OK'}")
         print("└───────────────────────────────────────────────")
 
-    # در envs/environment.py داخل کلاس RoadState اضافه کن:
     def encode_action(self, mode: str, rsu_id: int = None, rho: float = 1.0) -> int:
         """
         معکوس _map_scalar_to_triplet: از (mode, rsu_id, rho) به ایندکس اکشن اسکلار.
@@ -690,8 +597,7 @@ class RoadState(gym.Env):
         return self._rsu_list.get_rsu_number()
 
     def _function_cache_allocation(self, action) -> None:
-        """放置缓存任务"""
-        action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]  # 找出具体的计算节点和缓存节点
+        action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]
         task = self._application.functions[self._current_task_idx]
         if action_arr[0] <= 4 + self._vehicle_list.get_vehicle_number():
             i = 0
@@ -715,22 +621,21 @@ class RoadState(gym.Env):
         else:
             pass
 
-    def _function_compute_allocation(self, action) -> None:
-
-        action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]
-        task = self._application.functions[self._current_task_idx]
-        if action_arr[0] == 1:
-            pass
-        elif action_arr[0] <= 4:
-            self._rsu_list.get_rsu_list()[action_arr[0] - 2].get_task_list().add_task_list(task.get_input_size())
-        elif action_arr[0] <= (4 + self._vehicle_list.get_vehicle_number()):
-            self._vehicle_list.get_vehicle_list()[action_arr[0] - 5].get_task_list().add_task_list(task.get_input_size())
-        else:
-            pass
+    # def _function_compute_allocation(self, action) -> None:
+    #
+    #     action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]
+    #     task = self._application.functions[self._current_task_idx]
+    #     if action_arr[0] == 1:
+    #         pass
+    #     elif action_arr[0] <= 4:
+    #         self._rsu_list.get_rsu_list()[action_arr[0] - 2].get_task_list().add_task_list(task.get_input_size())
+    #     elif action_arr[0] <= (4 + self._vehicle_list.get_vehicle_number()):
+    #         self._vehicle_list.get_vehicle_list()[action_arr[0] - 5].get_task_list().add_task_list(task.get_input_size())
+    #     else:
+    #         pass
 
     def _update_road(self, action) -> object:
 
-        self._timeslot.add_time()
         now = self._timeslot.get_now()
 
         self.last_road_heat = self.road_heat
@@ -740,30 +645,18 @@ class RoadState(gym.Env):
         total = sum(self.road_heat)
         self.road_heat = [heat / total for heat in self.road_heat]
 
-        for rsu in self._rsu_list.get_rsu_list():
+        for rsu_idx, rsu in enumerate(self._rsu_list.get_rsu_list()):
             if rsu._cache_list.get_cache_list():
                 cache_list = list(rsu._cache_list.get_cache_list())
                 new_cache_list = []
                 for task in cache_list:
-                    task_list = list(task)
-                    task_list[2] -= 1
-                    if task_list[2] > 0:
-                        new_cache_list.append(tuple(task_list))
+                    output, kind, ttl, pop, last_req, freq = task
+                    ttl -= 1
+                    if ttl > 0:
+                        new_cache_list.append((output, kind, ttl, pop, last_req, freq))
                     else:
-                        self._cache_matrix.update_cache_status_by_zero(0, task_list[1] - 1)
-                        self._cache_matrix.update_cache_status_by_zero(1, task_list[1] - 1)
-                        self._cache_matrix.update_cache_status_by_zero(2, task_list[1] - 1)
+                        self._cache_matrix.update_cache_status_by_zero(rsu_idx, kind - 1)
                 rsu._cache_list.set_cache_list(tuple(new_cache_list))
-
-        # if action != 0:
-        #     self._function_cache_allocation(action)
-        #     self._function_compute_allocation(action)
-        if action is not None and isinstance(action, (int, np.integer)) and action != 0:
-            try:
-                self._function_cache_allocation(action)
-                self._function_compute_allocation(action)
-            except Exception as e:
-                print(f"[WARN] legacy cache/compute allocation skipped: {e}")
 
         for vehicle in self._vehicle_list.get_vehicle_list():
             vehicle.decrease_stay_time()
@@ -814,89 +707,112 @@ class RoadState(gym.Env):
 
         return self._vehicle_list, self._rsu_list
 
-    def get_time_reward(self, action):
-        if action == 0:
-            return -5.0  # یه پنالتی سبک برای نداشتن اقدام
+    # def get_time_reward(self, action):
+    #     if action == 0:
+    #         return -5.0  # یه پنالتی سبک برای نداشتن اقدام
+    #
+    #     action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]
+    #     task = self._application.functions[self._current_task_idx]
+    #     if action_arr[0] == 1:  # Cloud
+    #         upload_time = self.state[0] * self._config.theta_rc
+    #         wait_time = 0
+    #         compute_time = 0
+    #         download_time = self.state[2] * self._config.theta_rc
+    #     elif action_arr[0] <= 4:  # RSU
+    #         rsu = self._rsu_list.get_rsu_list()[action_arr[0] - 2]
+    #         upload_time = self.state[0] * self._config.theta_rr
+    #         wait_time = self.state[action_arr[0] + 5] / rsu.get_rsu_compute_speed()
+    #         compute_time = self.state[0] / (self.state[1] * rsu.get_rsu_compute_speed())
+    #         download_time = self._config.theta_rr * self.state[2]
+    #     elif action_arr[0] <= (self._vehicle_list.get_vehicle_number() + 4):  # Vehicle
+    #         vehicle = self._vehicle_list.get_vehicle_list()[action_arr[0] - 5]
+    #         upload_time = self._config.theta_rv * self.state[0]
+    #         wait_time = self.state[action_arr[0] + 5] / vehicle.get_vehicle_compute_speed()
+    #         compute_time = self.state[0] / (self.state[1] * vehicle.get_vehicle_compute_speed())
+    #         download_time = self._config.theta_rv * self.state[2]
+    #     else:
+    #         self.reward = -100
+    #         return float(self.reward)
+    #         # return -200
+    #
+    #     total_time = upload_time + wait_time + compute_time + download_time
+    #
+    #
+    #
+    #     # ---------------------------- ⚠️ بررسی ترتیب DAG
+    #     max_parent_finish = 0
+    #     for parent_idx in range(self._application.n_tasks):
+    #         if self._application.dag[parent_idx][self._current_task_idx] == 1:
+    #             finish = self._application.completion_times[parent_idx]
+    #             if finish is None:
+    #                 return -100  # اگر والد هنوز اجرا نشده → جریمه شدید
+    #             max_parent_finish = max(max_parent_finish, finish)
+    #
+    #     now = self._timeslot.get_now()
+    #     actual_start_time = max(now, max_parent_finish)
+    #     actual_finish_time = actual_start_time + total_time
+    #     delay = actual_finish_time - now
+    #     deadline = task.get_deadline()
+    #
+    #     # ---------------------------- 🎯 طراحی reward
+    #     if actual_finish_time > deadline:
+    #         # reward = -delay  # جریمه به‌اندازه تأخیر
+    #         reward =-100
+    #     else:
+    #         reward = 1.0 / (delay + 1e-6)  # پاداش بیشتر برای delay کمتر
+    #
+    #     # self.last_delay = total_time
+    #     if isinstance(total_time, np.ndarray):
+    #         total_time = float(total_time.item())
+    #     self.last_delay = total_time
+    #
+    #     return float(reward)
 
-        action_arr = [(action - 1) // 3 + 1, (action - 1) % 3 + 1]
-        task = self._application.functions[self._current_task_idx]
-        if action_arr[0] == 1:  # Cloud
-            upload_time = self.state[0] * self._config.theta_rc
-            wait_time = 0
-            compute_time = 0
-            download_time = self.state[2] * self._config.theta_rc
-        elif action_arr[0] <= 4:  # RSU
-            rsu = self._rsu_list.get_rsu_list()[action_arr[0] - 2]
-            upload_time = self.state[0] * self._config.theta_rr
-            wait_time = self.state[action_arr[0] + 5] / rsu.get_rsu_compute_speed()
-            compute_time = self.state[0] / (self.state[1] * rsu.get_rsu_compute_speed())
-            download_time = self._config.theta_rr * self.state[2]
-        elif action_arr[0] <= (self._vehicle_list.get_vehicle_number() + 4):  # Vehicle
-            vehicle = self._vehicle_list.get_vehicle_list()[action_arr[0] - 5]
-            upload_time = self._config.theta_rv * self.state[0]
-            wait_time = self.state[action_arr[0] + 5] / vehicle.get_vehicle_compute_speed()
-            compute_time = self.state[0] / (self.state[1] * vehicle.get_vehicle_compute_speed())
-            download_time = self._config.theta_rv * self.state[2]
-        else:
-            self.reward = -100
-            return float(self.reward)
-            # return -200
-            
-        total_time = upload_time + wait_time + compute_time + download_time
 
-
-
-        # ---------------------------- ⚠️ بررسی ترتیب DAG
-        max_parent_finish = 0
-        for parent_idx in range(self._application.n_tasks):
-            if self._application.dag[parent_idx][self._current_task_idx] == 1:
-                finish = self._application.completion_times[parent_idx]
-                if finish is None:
-                    return -100  # اگر والد هنوز اجرا نشده → جریمه شدید
-                max_parent_finish = max(max_parent_finish, finish)
-
-        now = self._timeslot.get_now()
-        actual_start_time = max(now, max_parent_finish)
-        actual_finish_time = actual_start_time + total_time
-        delay = actual_finish_time - now
-        deadline = task.get_deadline()
-
-        # ---------------------------- 🎯 طراحی reward
-        if actual_finish_time > deadline:
-            # reward = -delay  # جریمه به‌اندازه تأخیر
-            reward =-100
-        else:
-            reward = 1.0 / (delay + 1e-6)  # پاداش بیشتر برای delay کمتر
-
-        # self.last_delay = total_time
-        if isinstance(total_time, np.ndarray):
-            total_time = float(total_time.item())
-        self.last_delay = total_time
-
-        return float(reward)
-
-
+    # def get_future_matrix(self, time, new_matrix, new_cachelist):
+    #     if time == 1:
+    #         new_matrix = copy.deepcopy(self._cache_matrix)
+    #         new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[0]._cache_list.get_cache_list())))
+    #         new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[1]._cache_list.get_cache_list())))
+    #         new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[2]._cache_list.get_cache_list())))
+    #
+    #     for i in range(0, 3):
+    #         if new_cachelist[i]:
+    #             cache_list = new_cachelist[i]
+    #             _new_cache_list = []
+    #             for task in cache_list:
+    #                 task_list = list(task)
+    #                 task_list[2] -= 1
+    #                 if task_list[2] > 0:
+    #                     new_cachelist.append(tuple(task_list))
+    #                 else:
+    #                     new_matrix.update_cache_status_by_zero(0, task_list[1] - 1)
+    #                     new_matrix.update_cache_status_by_zero(1, task_list[1] - 1)
+    #                     new_matrix.update_cache_status_by_zero(2, task_list[1] - 1)
+    #             new_cachelist[i] = tuple(_new_cache_list)
+    #     return new_matrix, new_cachelist
     def get_future_matrix(self, time, new_matrix, new_cachelist):
         if time == 1:
             new_matrix = copy.deepcopy(self._cache_matrix)
-            new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[0]._cache_list.get_cache_list())))
-            new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[1]._cache_list.get_cache_list())))
-            new_cachelist.append(list(copy.deepcopy(self._rsu_list.get_rsu_list()[2]._cache_list.get_cache_list())))
+            new_cachelist = [
+                list(copy.deepcopy(self._rsu_list.get_rsu_list()[0]._cache_list.get_cache_list())),
+                list(copy.deepcopy(self._rsu_list.get_rsu_list()[1]._cache_list.get_cache_list())),
+                list(copy.deepcopy(self._rsu_list.get_rsu_list()[2]._cache_list.get_cache_list())),
+                list(copy.deepcopy(self._rsu_list.get_rsu_list()[3]._cache_list.get_cache_list())),
+                list(copy.deepcopy(self._rsu_list.get_rsu_list()[4]._cache_list.get_cache_list())),
+            ]
 
-        for i in range(0, 3):
+        for i in range(self._config.rsu_number):
             if new_cachelist[i]:
                 cache_list = new_cachelist[i]
-                _new_cache_list = []
-                for task in cache_list:
-                    task_list = list(task)
-                    task_list[2] -= 1
-                    if task_list[2] > 0:
-                        new_cachelist.append(tuple(task_list))
+                next_list = []
+                for output_data, kind, ttl, pop, last_req, freq in cache_list:
+                    ttl -= 1
+                    if ttl > 0:
+                        next_list.append((output_data, kind, ttl, pop, last_req, freq))
                     else:
-                        new_matrix.update_cache_status_by_zero(0, task_list[1] - 1)
-                        new_matrix.update_cache_status_by_zero(1, task_list[1] - 1)
-                        new_matrix.update_cache_status_by_zero(2, task_list[1] - 1)
-                new_cachelist[i] = tuple(_new_cache_list)
+                        new_matrix.update_cache_status_by_zero(i, kind - 1)
+                new_cachelist[i] = next_list
         return new_matrix, new_cachelist
 
     def get_all_hitrate_reward(self):
@@ -933,32 +849,64 @@ class RoadState(gym.Env):
             hitrate_reward = 0
         return hitrate_reward
 
-    def get_non_caching_hitrate_reward(self):
-        task = self._application.functions[self._current_task_idx]
-        # ------------------------------------اینو اضافه کردم
-        non_caching_hitrate_reward = 0
-        for k in range(0, 20):
-            if task.get_kind() == k:
-                hit = 1
-            else:
-                hit = 0
-            non_caching_hitrate_reward += self.popularity[k] * hit
-        return non_caching_hitrate_reward
+    # def get_non_caching_hitrate_reward(self):
+    #     task = self._application.functions[self._current_task_idx]
+    #     # ------------------------------------اینو اضافه کردم
+    #     non_caching_hitrate_reward = 0
+    #     for k in range(0, 20):
+    #         if task.get_kind() == k:
+    #             hit = 1
+    #         else:
+    #             hit = 0
+    #         non_caching_hitrate_reward += self.popularity[k] * hit
+    #     return non_caching_hitrate_reward
 
     def step(self, action):
         import numpy as np
 
-        now = float(self._timeslot.get_now())
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        now_slots = float(self._timeslot.get_now())
+        now = now_slots * dt
+
+
         task = self._application.functions[self._current_task_idx]
 
         if self.pred is not None:
-            self.predicted_flow = self.pred.get_flow(self._t_idx)
-            self.bandwidth_scale = self.pred.get_bandwidth_scale(self._t_idx, beta=0.6)
+            self.predicted_flow = float(self.pred.get_flow(self._t_idx))
+            try:
+                c_global = float(self.pred.get_congestion_factor(self._t_idx))
+            except Exception:
+                c_global = 0.0
+
+            # ---  ساخت scale مخصوص هر RSU ---
+            beta = 0.6  # شدت اثر ترافیک روی پهنای‌باند
+            self.bandwidth_scale_per_rsu = []
+            if not hasattr(self, "_rsu_local_weight") or len(self._rsu_local_weight) != self._get_rsu_number():
+                self._rsu_local_weight = []
+                road_len = float(self._config.road_range)
+                for rsu in self._rsu_list.get_rsu_list():
+                    x = rsu.get_position() / max(road_len, 1e-6)
+                    w_j = 0.5 + 0.5 * (1.0 - abs(2.0 * x - 1.0))
+                    self._rsu_local_weight.append(float(w_j))
+
+            for j, w_j in enumerate(self._rsu_local_weight):
+                c_j = c_global * w_j
+                scale_j = max(0.05, 1.0 - beta * c_j)
+                self.bandwidth_scale_per_rsu.append(float(scale_j))
+
+            if self.bandwidth_scale_per_rsu:
+                self.bandwidth_scale = float(sum(self.bandwidth_scale_per_rsu) / len(self.bandwidth_scale_per_rsu))
+            else:
+                self.bandwidth_scale = 1.0
+
         else:
             self.predicted_flow = 0.0
             self.bandwidth_scale = 1.0
+            self.bandwidth_scale_per_rsu = [1.0 for _ in range(self._get_rsu_number())]
 
-        # مقدار واقعی در همین t_idx فعلی (در صورت وجود)
+        # ---  تخمین تاخیر RSUها در لحظه‌ی فعلی قبل از تصمیم ---
+        rsu_delay_est_vec = self._estimate_rsu_delays(task, now)
+
         actual_flow = self._get_actual_flow(self._t_idx)
         self.actual_flow = actual_flow  # برای info
 
@@ -990,22 +938,30 @@ class RoadState(gym.Env):
         if dropped:
             self._application.mark_completed(self._current_task_idx, float("inf"))
             self.dropped_tasks_in_episode += 1
-            print(
-                f"⚠️ Task {self._current_task_idx} drop (deadline={tdict['deadline']:.3f}, finish={finish_time:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
+            # print(
+            #     f"⚠️ Task {self._current_task_idx} drop (deadline={tdict['deadline']:.3f}, finish={finish_time:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
         else:
             self._application.mark_completed(self._current_task_idx, finish_time)
             self.current_episode_delays.append(delay)
             print(
                 f"✅ Task {self._current_task_idx} done (finish={finish_time:.3f}, delay={delay:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
+# ------------------------------------------------------------------------------------------------------------------------
+        self._printed_tasks = getattr(self, "_printed_tasks", set())
+        if not dropped and self._current_task_idx not in self._printed_tasks:
+            # print(
+            #     f":))))) Task {self._current_task_idx} done (finish={finish_time:.3f}, delay={delay:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
+            self._printed_tasks.add(self._current_task_idx)
 
         # 5) اگر RSU بود، تسک را به صف اضافه کن (برای تسک‌های بعدی)
         if mode == "rsu" and rho > 1e-8:
             remote_exec = tdict["s_exec_remote"]
+            # self.rsu_queues[rsu_id].append(
+            #     (float(remote_exec), float(task.get_deadline()), int(self._current_task_idx)))
             self.rsu_queues[rsu_id].append(
-                (float(remote_exec), float(task.get_deadline()), int(self._current_task_idx)))
+                (float(remote_exec), float(tdict["deadline"]), int(self._current_task_idx))
+            )
             self.rsu_queues[rsu_id].sort(key=lambda x: x[1])
 
-        # --- PATCH: ردگیری اجرا ---
         self.exec_trace.append({
             "t": float(now),
             "task_id": int(self._current_task_idx),
@@ -1018,35 +974,89 @@ class RoadState(gym.Env):
             "finish_local": tdict["finish_local"],
             "finish_remote": tdict["finish_remote"],
             "finish_time": float(finish_time),
-            "deadline": float(tdict["deadline"])
+            "deadline": float(tdict["deadline"]),
+            "finish_s": float(finish_time),
+            "slack_s": float(tdict["deadline"] - finish_time),
+            "s_upload": tdict["s_upload"],
+            "s_queue": tdict["s_queue"],
+            "s_exec_remote": tdict["s_exec_remote"],
+            "s_down": tdict["s_down"],
+
+            # --- تخمین تاخیر RSUها در لحظه تصمیم ---
+            "rsu_delay_est": [float(d) for d in rsu_delay_est_vec],
+            "chosen_rsu_delay_est": (
+                float(rsu_delay_est_vec[rsu_id])
+                if (mode == "rsu" and rsu_id is not None and 0 <= rsu_id < len(rsu_delay_est_vec))
+                else None
+            ),
         })
 
-        # اسنپ‌شات صف‌ها بعد از هر تصمیم (اختیاری)
         self.queue_snapshots.append(self._snapshot_rsu_queues())
 
         # 6) پاداش
-        reward = - (self._config.w_delay * delay + self._config.w_drop * dropped)
+        norm_delay = delay / max(tdict["deadline"], 1e-6)  # هر دو بر حسب ثانیه
+        reward = - (self._config.w_delay * norm_delay + self._config.w_drop * dropped)
 
         # 7) پیشروی زمان (یک اسلات) و آپدیت محیط
         self._timeslot.add_time()
         self._vehicle_list, self._rsu_list = self._update_road(action=None)
 
+        # در انتهای step، بعد از self._update_road(...)
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        for j in range(self._get_rsu_number()):
+            new_q, remain = [], float(dt)
+            for (exec_time, ddl, tid) in self.rsu_queues[j]:
+                if remain <= 0:
+                    new_q.append((exec_time, ddl, tid))
+                    continue
+                if exec_time > remain:
+                    new_q.append((exec_time - remain, ddl, tid))
+                    remain = 0.0
+                else:
+                    remain -= exec_time
+            self.rsu_queues[j] = new_q
+
         # 8) انتخاب تسک آماده‌ی بعدی
-        now2 = float(self._timeslot.get_now())
-        if self._application.is_finished():
-            done = True
-        else:
+        advance_limit = 100  # تا حداکثر 100 اسلات جلو برو
+        steps_advanced = 0
+        while True:
+            now2_slots = float(self._timeslot.get_now())
+            dt = getattr(self._config, "time_slot_dt", 1.0)
+            now2 = now2_slots * dt
+            if self._application.is_finished():
+                done = True
+                break
             ready = self._application.get_ready_tasks(now2)
             if ready:
                 self._current_task_idx = ready[0]
                 done = False
-            else:
+                break
+            # اگر آماده نیست، یک اسلات جلو برو و محیط را آپدیت کن
+            if steps_advanced >= advance_limit:
                 done = True
-                print("⛔ هیچ تسکی آماده نیست. اپیزود تموم میشه.")
+                print("⛔ هیچ تسکی آماده نشد (fast-forward حد). اپیزود تموم میشه.")
+                break
+
+            self._timeslot.add_time()
+            self._vehicle_list, self._rsu_list = self._update_road(action=None)
+            # صف RSU را مثل قبل یک اسلات کم کن …
+            for j in range(self._get_rsu_number()):
+                new_q, remain = [], float(dt)
+                for (exec_time, ddl, tid) in self.rsu_queues[j]:
+                    if exec_time > remain:
+                        new_q.append((exec_time - remain, ddl, tid));
+                        remain = 0.0
+                    else:
+                        remain -= exec_time
+                self.rsu_queues[j] = new_q
+            steps_advanced += 1
 
         # 9) obs جدید بسازیم (فعلاً مثل قبل + predicted_flow + extras)
         # در مرحله 2 state را دقیقاً منطبق با مقاله بازطراحی می‌کنیم
-        next_obs = self._build_obs_with_extras()
+        next_obs = self._build_obs_with_extras
+        # self.state = next_obs
+
+        next_obs = self._ensure_obs_size(next_obs)
         self.state = next_obs
 
         # 10) لاگ نهایی info (همه جزئیات)
@@ -1063,10 +1073,17 @@ class RoadState(gym.Env):
                 "s_exec_remote": tdict["s_exec_remote"],
                 "s_down": tdict["s_down"],
             },
-            "deadline": float(task.get_deadline()),
+            "deadline": float(tdict["deadline"]),  # ثانیه
             "finish_time": float(finish_time),
-            "cur_hitrate": self.get_current_hitrate_reward(action=0),
+            "cur_hitrate": self.get_current_hitrate_reward(action),
             "all_hitrate": self.get_all_hitrate_reward(),
+            "rsu_delay_est": [float(d) for d in rsu_delay_est_vec],
+            "chosen_rsu_delay_est": (
+                float(rsu_delay_est_vec[rsu_id])
+                if (mode == "rsu" and rsu_id is not None and 0 <= rsu_id < len(rsu_delay_est_vec))
+                else None
+            ),
+
         }
 
         # 11) ثبت میانگین‌ها در پایان اپیزود
@@ -1074,16 +1091,20 @@ class RoadState(gym.Env):
             if self.current_episode_delays:
                 avg_delay = float(sum(self.current_episode_delays) / len(self.current_episode_delays))
                 self.delay_per_episode.append(avg_delay)
-                print(f"📉 میانگین delay اپیزود: {avg_delay:.3f}")
+                # print(f"📉 میانگین delay اپیزود: {avg_delay:.3f}")
             if self.total_tasks_in_episode > 0:
                 ratio = self.dropped_tasks_in_episode / self.total_tasks_in_episode
                 self.dropped_ratio_per_episode.append(ratio)
-                print(f"📉 Dropped Task Ratio اپیزود: {ratio:.3f}")
-
-            # --- خلاصه اپیزود روی ترمینال ---
+                # print(f"📉 Dropped Task Ratio اپیزود: {ratio:.3f}")
+# ----------------------------------------------------------------------------------------------
             self._print_episode_exec_summary()
 
-            # --- اول فایل‌ها را بنویس ---
+            print(
+                "real_delay=", info["delay"],
+                "chosen_est=", info["chosen_rsu_delay_est"],
+                "all_est=", info["rsu_delay_est"]
+            )
+
             import json, os
             log_dir = getattr(self, "_log_dir", "./episode_logs")
             os.makedirs(log_dir, exist_ok=True)
@@ -1095,7 +1116,7 @@ class RoadState(gym.Env):
             with open(os.path.join(log_dir, f"exec_ep{len(self.delay_per_episode)}.json"), "w", encoding="utf-8") as f:
                 json.dump(self.exec_trace, f, ensure_ascii=False, indent=2)
 
-            # --- بعد پاکسازی برای اپیزود بعد ---
+            # --- پاکسازی برای اپیزود بعد ---
             self.current_episode_delays = []
             self.total_tasks_in_episode = 0
             self.dropped_tasks_in_episode = 0
@@ -1110,7 +1131,6 @@ class RoadState(gym.Env):
                 os.makedirs(log_dir, exist_ok=True)
                 ep_id = len(self.delay_per_episode)
 
-                # CSV
                 import csv
                 csv_path = os.path.join(log_dir, f"pred_series_ep{ep_id}.csv")
                 with open(csv_path, "w", newline="", encoding="utf-8") as f:
@@ -1122,13 +1142,10 @@ class RoadState(gym.Env):
                         act_i = self.flow_true_trace[i] if i < len(self.flow_true_trace) else None
                         sc_i = self.scale_trace[i] if i < len(self.scale_trace) else None
                         w.writerow([i, pred_i, ("" if act_i is None else act_i), sc_i])
-                print(f"[OK] saved pred series CSV: {csv_path}")
+                # print(f"[OK] saved pred series CSV: {csv_path}")
+                # ------------------------------------------------------------------------------------------------------
 
-                # Plot
-                import numpy as np
                 plt.figure(figsize=(10, 4))
-
-                # محور اول: flow
                 xs = np.arange(len(self.flow_pred_trace))
                 plt.plot(xs, self.flow_pred_trace, label="predicted flow (veh/Δt)")
 
@@ -1142,12 +1159,10 @@ class RoadState(gym.Env):
                 plt.title(f"Episode {ep_id} — Flow prediction vs. actual")
                 plt.legend(loc="best")
 
-                # محور دوم: scale
                 ax2 = plt.gca().twinx()
                 ax2.plot(xs, self.scale_trace, alpha=0.7, label="bandwidth scale")
                 ax2.set_ylabel("scale")
 
-                # یک legend ترکیبی
                 lines_1, labels_1 = plt.gca().get_legend_handles_labels()
                 lines_2, labels_2 = ax2.get_legend_handles_labels()
                 plt.legend(lines_1 + lines_2, labels_1 + labels_2, loc="upper right")
@@ -1155,27 +1170,10 @@ class RoadState(gym.Env):
                 plt.tight_layout()
                 png_path = os.path.join(log_dir, f"pred_series_ep{ep_id}.png")
                 plt.savefig(png_path)
-                print(f"[OK] saved pred plot: {png_path}")
-
-                # # اگر خواستی برای اپیزود آخر نمایش هم بده (پنجره پاپ‌آپ):
-                # try:
-                #     # اگر دوست داری فقط اپیزود آخر را نشان بده، شرطی مثل زیر بگذار:
-                #     if ep_id == getattr(self, "_last_episode_id", ep_id):
-                #        plt.show()
-                # except Exception:
-                #     pass
+                # print(f"[OK] saved pred plot: {png_path}")
+                # ------------------------------------------------------------------------------------------------------
                 plt.close()
 
-                # # کنار خروجی‌های PPO، یک CSV و یک PNG از سری پیش‌بینی و اسکیل پهنای‌باند هر اپیزود داری
-                # plt.figure(figsize=(9, 3))
-                # plt.plot(self.flow_trace, label="predicted flow (veh/5min)")
-                # plt.twinx()
-                # plt.plot(self.scale_trace, linestyle="--", label="bandwidth scale")
-                # plt.title(f"Episode {ep_id} - flow & scale")
-                # plt.tight_layout()
-                # plt.savefig(os.path.join(log_dir, f"pred_series_ep{ep_id}.png"))
-                # plt.close()
-                # print(f"[OK] saved pred plot: {os.path.join(log_dir, f'pred_series_ep{ep_id}.png')}")
             except Exception as e:
                 print(f"[WARN] could not save pred plot: {e}")
 
@@ -1201,8 +1199,9 @@ class RoadState(gym.Env):
 
         return np.array(next_obs, dtype=np.float32), float(reward), bool(done), info
 
+    @property
     def _build_obs_with_extras(self):
-        # همانی که در reset ساخته‌ای را دوباره می‌سازیم (تا مرحله 2 که state مقاله را دقیق پیاده کنیم)
+        # همانی که در reset ساخته‌ای را دوباره می‌سازیم
         task = self._application.functions[self._current_task_idx]
 
         obs_1 = [task.get_input_size(), task.get_difficulty(), task.get_output_size(), task.get_kind(),
@@ -1218,14 +1217,25 @@ class RoadState(gym.Env):
             obs_7 = [self._config.threshold_datasize] * pad
         obs_8 = [getattr(self, "predicted_flow", 0.0)]
 
+        # --- NEW: تخمین delay هر RSU برای همین تسک ---
+        now_slots = float(self._timeslot.get_now())
+        dt = getattr(self._config, "time_slot_dt", 1.0)
+        now_sec = now_slots * dt
+        rsu_delays = self._estimate_rsu_delays(task, now_sec)
+        obs_9 = rsu_delays
+
         Vehicle = self._vehicle_list.get_vehicle_list()[0]
         vehicle_speed = Vehicle.get_speed()
         vehicle_position = Vehicle.get_position()
         min_distance = min(abs(vehicle_position - rsu.get_position()) for rsu in self._rsu_list.get_rsu_list())
-        obs_p_extra = [vehicle_speed, min_distance, task.get_deadline()]
+        obs_p_extra = [vehicle_speed, min_distance]
 
-
-        return obs_1 + obs_2 + obs_3 + obs_4 + obs_5 + obs_6 + obs_7 + obs_8 + obs_p_extra
+        obs = (
+                obs_1 + obs_2 + obs_3 + obs_4 + obs_5 + obs_6 +
+                obs_7 + obs_8 + obs_9 + obs_p_extra
+        )
+        obs = self._ensure_obs_size(obs)
+        return obs
 
     def render(self, mode="human") -> Optional[Union[RenderFrame, List[RenderFrame]]]:
         pass

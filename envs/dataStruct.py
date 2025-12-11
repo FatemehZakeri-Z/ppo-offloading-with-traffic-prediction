@@ -180,7 +180,10 @@ class Vehicle(object):
         weights = [5, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
         probability = 0.95  # 调整这个概率值以控制请求的频率
         if random.random() < probability:
-            task_type = np.random.choice(range(1, 21), p=weights / np.sum(weights))  # 用于指定请求的任务类型
+            probs = np.array(weights, dtype=float)
+            probs = probs / probs.sum()
+            task_type = np.random.choice(np.arange(1, 21), p=probs)
+            # task_type = np.random.choice(range(1, 21), p=weights / np.sum(weights))  # 用于指定请求的任务类型
             return task_type
         else:
             return None
@@ -310,9 +313,10 @@ class RSU(object):
         self.cache_capacity = cache_capacity
         self._cache_list = CacheList()
         # ------------------------------------------------------
-        # 🟦 اضافه کردن موقعیت برای RSU (مثلاً به صورت تصادفی روی جاده)
-        # self._position = random.uniform(0, road_range)  # فرض کن road_range متغیر سراسری یا ورودی هست
-        self._position = random.uniform(100, 900)
+        #  اضافه کردن موقعیت برای RSU (مثلاً به صورت تصادفی روی جاده)
+        road_range=500
+        self._position = random.uniform(0, road_range)
+        # self._position = random.uniform(100, 900)
 
         
     def get_position(self) -> float:
@@ -414,7 +418,7 @@ class RSUList(object):
 
     def __init__(
             self,
-            rsu_number,
+            rsu_number: object,
             max_task_number: float,
             min_task_number: float,
             max_task_data_size: float,
@@ -451,7 +455,7 @@ class RSUList(object):
     def get_rsu_number(self):
         return self._rsu_number
 
-    def get_rsu_list(self):
+    def get_rsu_list(self) -> object:
         return self._rsu_list
 
 

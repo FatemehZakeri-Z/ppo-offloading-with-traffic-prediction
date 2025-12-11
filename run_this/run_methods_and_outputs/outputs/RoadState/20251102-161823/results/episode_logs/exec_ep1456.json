@@ -1,0 +1,22 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 0,
+    "rho": 1.0,
+    "delay": 14.47396890137994,
+    "dropped": 1,
+    "finish_local": 0.0,
+    "finish_remote": 14.47396890137994,
+    "finish_time": 14.47396890137994,
+    "deadline": 1.0,
+    "finish_s": 14.47396890137994,
+    "slack_s": -13.47396890137994,
+    "s_upload": 8.134579164702606,
+    "s_queue": 0.0,
+    "s_exec_remote": 0.34047409643320975,
+    "s_down": 5.9989156402441255
+  }
+]

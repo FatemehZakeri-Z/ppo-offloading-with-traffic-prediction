@@ -1,0 +1,42 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "cloud",
+    "mode": "cloud",
+    "rsu_id": null,
+    "rho": 0.75,
+    "delay": 1.546149313645496,
+    "dropped": 1,
+    "finish_local": 0.13886847699110008,
+    "finish_remote": 1.546149313645496,
+    "finish_time": 1.546149313645496,
+    "deadline": 1.4000000000000001,
+    "finish_s": 1.546149313645496,
+    "slack_s": -0.14614931364549588,
+    "s_upload": 0.6342440157550399,
+    "s_queue": 0.0,
+    "s_exec_remote": 0.03542034377806594,
+    "s_down": 0.8764849541123901
+  },
+  {
+    "t": 0.1,
+    "task_id": 9,
+    "node": "cloud",
+    "mode": "cloud",
+    "rsu_id": null,
+    "rho": 1.0,
+    "delay": 2.119849794556536,
+    "dropped": 1,
+    "finish_local": 0.0,
+    "finish_remote": 2.219849794556536,
+    "finish_time": 2.219849794556536,
+    "deadline": 1.0,
+    "finish_s": 2.219849794556536,
+    "slack_s": -1.219849794556536,
+    "s_upload": 0.5633613746194936,
+    "s_queue": 0.0,
+    "s_exec_remote": 0.031324641523565504,
+    "s_down": 1.5251637784134768
+  }
+]

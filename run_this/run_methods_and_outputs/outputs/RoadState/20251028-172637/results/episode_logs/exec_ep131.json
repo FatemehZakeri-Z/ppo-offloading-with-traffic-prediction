@@ -1,0 +1,22 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "cloud",
+    "mode": "cloud",
+    "rsu_id": null,
+    "rho": 1.0,
+    "delay": 1.7133496369741101,
+    "dropped": 1,
+    "finish_local": 0.0,
+    "finish_remote": 1.7133496369741101,
+    "finish_time": 1.7133496369741101,
+    "deadline": 1.4000000000000001,
+    "finish_s": 1.7133496369741101,
+    "slack_s": -0.31334963697411,
+    "s_upload": 1.322383374591688,
+    "s_queue": 0.0,
+    "s_exec_remote": 0.08116349239905205,
+    "s_down": 0.3098027699833701
+  }
+]

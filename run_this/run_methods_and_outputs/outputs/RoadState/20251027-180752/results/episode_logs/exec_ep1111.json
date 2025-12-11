@@ -1,0 +1,16 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 4,
+    "rho": 0.5,
+    "delay": 12.859448788905068,
+    "dropped": 1,
+    "finish_local": 0.6413368755566213,
+    "finish_remote": 12.859448788905068,
+    "finish_time": 12.859448788905068,
+    "deadline": 6.0
+  }
+]

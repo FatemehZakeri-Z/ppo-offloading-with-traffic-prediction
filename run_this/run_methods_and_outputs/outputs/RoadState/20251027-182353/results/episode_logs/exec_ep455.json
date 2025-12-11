@@ -1,0 +1,30 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 2,
+    "rho": 0.5,
+    "delay": 9.091026709618227,
+    "dropped": 0,
+    "finish_local": 0.41583473142349864,
+    "finish_remote": 9.091026709618227,
+    "finish_time": 9.091026709618227,
+    "deadline": 14.0
+  },
+  {
+    "t": 1.0,
+    "task_id": 1,
+    "node": "rsu",
+    "mode": "rsu",
+    "rsu_id": 2,
+    "rho": 0.5,
+    "delay": 10.810615158988735,
+    "dropped": 0,
+    "finish_local": 1.4148152761575625,
+    "finish_remote": 11.810615158988735,
+    "finish_time": 11.810615158988735,
+    "deadline": 15.0
+  }
+]

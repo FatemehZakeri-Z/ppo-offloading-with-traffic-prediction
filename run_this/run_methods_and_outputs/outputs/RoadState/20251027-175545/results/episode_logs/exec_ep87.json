@@ -1,0 +1,16 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "cloud",
+    "mode": "cloud",
+    "rsu_id": null,
+    "rho": 0.25,
+    "delay": 1.0702392505736553,
+    "dropped": 0,
+    "finish_local": 0.583689580385793,
+    "finish_remote": 1.0702392505736553,
+    "finish_time": 1.0702392505736553,
+    "deadline": 8.0
+  }
+]
