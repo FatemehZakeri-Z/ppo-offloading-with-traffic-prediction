@@ -347,7 +347,7 @@ def run_ppo():
     valid_delays = [d for d in env.delay_per_episode if not math.isnan(d) and not math.isinf(d)]
     if valid_delays:
         final_delay = sum(valid_delays) / len(valid_delays)
-        print(f"\n🔚 میانگین نهایی delay کل اپیزودها: {final_delay:.2f}")
+        # print(f"\n🔚 میانگین نهایی delay کل اپیزودها: {final_delay:.2f}")
     else:
         print("\n⚠️ هیچ delay معتبری ثبت نشده.")
 
@@ -390,7 +390,6 @@ def run_ppo():
 
 # -----------------------
     import networkx as nx
-    import matplotlib.pyplot as plt
 
     def draw_dag(adj_matrix):
         G = nx.DiGraph()

@@ -23,15 +23,15 @@ def load_metric_series(path, metric_name):
 
 def plot_metric_for_algos(metric_name, ylabel, outfile):
     """
-    یک نمودار می‌کشد که روی آن چند روش مختلف (local, random, full_best) با هم هستند.
+    یک نمودار می‌کشد که روی آن چند روش مختلف (local, random, full_offload) با هم هستند.
     محور x = شماره اپیزود
     محور y = متریک موردنظر (مثلاً mean_delay)
     """
     metrics_dir = "./metrics"
     algos = {
-        "local_only": os.path.join(metrics_dir, "local_only.jsonl"),
-        "random": os.path.join(metrics_dir, "random.jsonl"),
-        "full_best": os.path.join(metrics_dir, "full_best.jsonl"),
+        "local_only":   os.path.join(metrics_dir, "local_only.jsonl"),
+        "random":       os.path.join(metrics_dir, "random.jsonl"),
+        "full_offload": os.path.join(metrics_dir, "full_offload.jsonl"),
     }
 
     plt.figure(figsize=(7, 5))
@@ -56,9 +56,8 @@ def plot_metric_for_algos(metric_name, ylabel, outfile):
     plt.tight_layout()
     plt.savefig(outfile, dpi=300)
     print(f"[INFO] saved figure: {outfile}")
-    # اگر خواستی موقع اجرا خود نمودار هم باز شود، این خط را از کامنت خارج کن:
-    # plt.show()
     plt.close()
+
 
 
 def main():

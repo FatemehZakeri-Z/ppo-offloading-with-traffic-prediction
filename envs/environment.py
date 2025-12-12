@@ -382,47 +382,6 @@ class RoadState(gym.Env):
         rate = B * np.log2(1.0 + snr)
         return float(max(rate, self._config.cloud_min_uplink_bps))
 
-    #
-    # def _estimate_rsu_delays(self, task, now: float):
-    #     """
-    #     تخمین تاخیر اجرای کامل تسک روی هر RSU (ρ=1) بدون در نظر گرفتن DAG parents.
-    #     خروجی: لیستی به طول M (تعداد RSUها) از delayهای تقریبی بر حسب ثانیه.
-    #     """
-    #     delays = []
-    #     input_MB = float(task.get_input_size())
-    #     output_MB = float(task.get_output_size())
-    #     difficulty = float(task.get_difficulty())
-    #
-    #     vehicle = self._vehicle_list.get_vehicle_list()[0]
-    #
-    #     for j, rsu in enumerate(self._rsu_list.get_rsu_list()):
-    #         # توان محاسباتی RSU
-    #         f_j = float(rsu.get_rsu_compute_speed())  # MB/s
-    #
-    #         # بار صف فعلی این RSU (جمع زمان‌های اجرای تسک‌های در صف)
-    #         queue = self.rsu_queues.get(j, [])
-    #         queue_load = sum(float(et) for (et, _, _) in queue)  # ثانیه
-    #
-    #         # نرخ آپلینک با در نظر گرفتن scale مخصوص این RSU
-    #         try:
-    #             rate_up = self._v2i_uplink_rate_bps(vehicle, rsu, j, now)
-    #         except Exception:
-    #             rate_up = self._config.bandwidth_hz  # fallback
-    #
-    #         rate_down = float(self._config.download_rate_edge_bps)
-    #
-    #         size_up_bits = input_MB * self._config.MB_to_bits
-    #         size_down_bits = output_MB * self._config.MB_to_bits
-    #
-    #         T_upload = size_up_bits / max(rate_up, 1e-6)
-    #         T_down   = size_down_bits / max(rate_down, 1e-6)
-    #         T_exec   = (difficulty * input_MB) / max(f_j, 1e-6)
-    #         T_queue  = queue_load
-    #
-    #         D_est = T_upload + T_queue + T_exec + T_down
-    #         delays.append(float(D_est))
-    #
-    #     return delays
     def _estimate_rsu_delays(self, task, now: float, rho_ref: float = 1.0):
         """
         تخمین تاخیر اجرای تسک فعلی روی هر RSU با استفاده از همان منطق دقیق
@@ -592,17 +551,17 @@ class RoadState(gym.Env):
             1 for x in self.exec_trace if x.get("rho", 0.0) >= 1 - 1e-8 and x.get("mode") in ("rsu", "cloud"))
         drops = sum(int(x.get("dropped", 0)) for x in self.exec_trace)
 
-        print("┌─ Episode Exec Summary ─────────────────────────")
-        print(
-            f"│ tasks: {n} | mean rho: {mean_rho:.2f} | partials: {partial_cnt} | full_local: {full_local} | full_remote: {full_remote} | drops: {drops}")
+        # print("┌─ Episode Exec Summary ─────────────────────────")
+        # print(
+        #     f"│ tasks: {n} | mean rho: {mean_rho:.2f} | partials: {partial_cnt} | full_local: {full_local} | full_remote: {full_remote} | drops: {drops}")
         preview = self.exec_trace[:min(8, n)]
         for x in preview:
             mode = x.get("mode")
             rsu_id = x.get("rsu_id")
             where = mode if rsu_id is None else f'rsu#{rsu_id}'
-            print(
-                f"│  task {x.get('task_id'):>2} -> {where}  ρ={x.get('rho', 0):.2f}  delay={x.get('delay', 0):.3f}  {'DROP' if x.get('dropped') else 'OK'}")
-        print("└───────────────────────────────────────────────")
+            # print(
+            #     f"│  task {x.get('task_id'):>2} -> {where}  ρ={x.get('rho', 0):.2f}  delay={x.get('delay', 0):.3f}  {'DROP' if x.get('dropped') else 'OK'}")
+        # print("└───────────────────────────────────────────────")
 
     def encode_action(self, mode: str, rsu_id: int = None, rho: float = 1.0) -> int:
         """
@@ -981,8 +940,8 @@ class RoadState(gym.Env):
         else:
             self._application.mark_completed(self._current_task_idx, finish_time)
             self.current_episode_delays.append(delay)
-            print(
-                f"✅ Task {self._current_task_idx} done (finish={finish_time:.3f}, delay={delay:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
+            # print(
+            #     f"✅ Task {self._current_task_idx} done (finish={finish_time:.3f}, delay={delay:.3f}, rho={rho:.2f}, node={mode}{'' if rsu_id is None else f'#{rsu_id}'})")
 # ------------------------------------------------------------------------------------------------------------------------
         self._printed_tasks = getattr(self, "_printed_tasks", set())
         if not dropped and self._current_task_idx not in self._printed_tasks:
@@ -1072,7 +1031,7 @@ class RoadState(gym.Env):
             # اگر آماده نیست، یک اسلات جلو برو و محیط را آپدیت کن
             if steps_advanced >= advance_limit:
                 done = True
-                print("⛔ هیچ تسکی آماده نشد (fast-forward حد). اپیزود تموم میشه.")
+                # print("⛔ هیچ تسکی آماده نشد (fast-forward حد). اپیزود تموم میشه.")
                 break
 
             self._timeslot.add_time()
@@ -1137,12 +1096,12 @@ class RoadState(gym.Env):
 # ----------------------------------------------------------------------------------------------
             self._print_episode_exec_summary()
 
-            print(
-                "real_delay=", info["delay"],
-                "chosen_est=", info["chosen_rsu_delay_est"],
-                "all_est=", info["rsu_delay_est"]
-            )
-
+            # print(
+            #     "real_delay=", info["delay"],
+            #     "chosen_est=", info["chosen_rsu_delay_est"],
+            #     "all_est=", info["rsu_delay_est"]
+            # )
+# -------------------------------------------------------------------------------------------------
             import json, os
             log_dir = getattr(self, "_log_dir", "./episode_logs")
             os.makedirs(log_dir, exist_ok=True)
