@@ -1,0 +1,30 @@
+[
+  {
+    "t": 0.0,
+    "task_id": 0,
+    "node": "local",
+    "mode": "local",
+    "rsu_id": null,
+    "rho": 0.0,
+    "delay": 0.7366095455218002,
+    "dropped": 1,
+    "finish_local": 0.7366095455218002,
+    "finish_remote": 0.0,
+    "finish_time": 0.7366095455218002,
+    "deadline": 0.7000000000000001,
+    "finish_s": 0.7366095455218002,
+    "slack_s": -0.03660954552180018,
+    "s_upload": 0.0,
+    "s_queue": 0.0,
+    "s_exec_remote": 0.0,
+    "s_down": 0.0,
+    "rsu_delay_est": [
+      19.71828915407995,
+      21.397941657273346,
+      20.993938754010475,
+      21.21318481700609,
+      21.801597070058076
+    ],
+    "chosen_rsu_delay_est": null
+  }
+]

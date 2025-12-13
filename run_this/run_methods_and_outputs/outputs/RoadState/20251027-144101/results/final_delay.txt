@@ -1,1 +1,0 @@
-Mean Delay Across All Episodes: 1.62

@@ -77,6 +77,96 @@ def main():
         outfile="./figures/drop_ratio_vs_episode_baselines.png",
     )
 
+    # ۳) reward
+    plot_metric_for_algos(
+        metric_name="mean_reward",
+        ylabel="Mean reward per episode",
+        outfile="./figures/mean_reward_vs_episode_baselines.png",
+    )
+
+    # ۴) سهم offloading ها
+    plot_metric_for_algos(
+        metric_name="share_full_offload",
+        ylabel="Share of full offloading (rho≈1 on rsu/cloud)",
+        outfile="./figures/share_full_offload_vs_episode.png",
+    )
+
+    plot_metric_for_algos(
+        metric_name="share_partial",
+        ylabel="Share of partial offloading (0<rho<1)",
+        outfile="./figures/share_partial_vs_episode.png",
+    )
+
+    plot_metric_for_algos(
+        metric_name="share_local",
+        ylabel="Share local",
+        outfile="./figures/share_local_vs_episode.png",
+    )
+
+    plot_metric_for_algos(
+        metric_name="share_rsu",
+        ylabel="Share RSU",
+        outfile="./figures/share_rsu_vs_episode.png",
+    )
+
+    plot_metric_for_algos(
+        metric_name="share_cloud",
+        ylabel="Share cloud",
+        outfile="./figures/share_cloud_vs_episode.png",
+    )
+
+    # ۵) breakdown زمان‌ها
+    plot_metric_for_algos(
+        metric_name="mean_s_upload",
+        ylabel="Mean upload time (s)",
+        outfile="./figures/mean_s_upload_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="mean_s_queue",
+        ylabel="Mean queue time (s)",
+        outfile="./figures/mean_s_queue_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="mean_s_exec_remote",
+        ylabel="Mean remote exec time (s)",
+        outfile="./figures/mean_s_exec_remote_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="mean_s_down",
+        ylabel="Mean download time (s)",
+        outfile="./figures/mean_s_down_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="mean_s_local",
+        ylabel="Mean local exec time (s)",
+        outfile="./figures/mean_s_local_vs_episode.png",
+    )
+
+    # ۶) deadline margin
+    plot_metric_for_algos(
+        metric_name="mean_slack",
+        ylabel="Mean slack (deadline - finish) (s)",
+        outfile="./figures/mean_slack_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="frac_negative_slack",
+        ylabel="Fraction negative slack",
+        outfile="./figures/frac_negative_slack_vs_episode.png",
+    )
+
+    # ۷) ترافیک/اسکیل
+    plot_metric_for_algos(
+        metric_name="mean_bandwidth_scale",
+        ylabel="Mean bandwidth scale",
+        outfile="./figures/mean_bandwidth_scale_vs_episode.png",
+    )
+    plot_metric_for_algos(
+        metric_name="mean_predicted_flow",
+        ylabel="Mean predicted flow",
+        outfile="./figures/mean_predicted_flow_vs_episode.png",
+    )
+
+
 
 if __name__ == "__main__":
     main()

@@ -546,8 +546,8 @@ class Application:
         
     # ------------------------------------------------
 
-def generate_random_application(num_tasks: int, seed: Optional[int] = None) -> Application:
-        
+def generate_random_application(num_tasks: int, seed=None,
+                                in_min=10, in_max=50, out_min=5, out_max=30) -> Application:
         """
         تولید یک اپلیکیشن شامل تعدادی function به‌صورت DAG (وابستگی تسک‌ها)
         """
@@ -558,9 +558,11 @@ def generate_random_application(num_tasks: int, seed: Optional[int] = None) -> A
         # تعریف لیست Function ها
         functions = []
         for i in range(num_tasks):
-            input_size = np.random.uniform(10, 50)        # MB
+            # input_size = np.random.uniform(10, 50)        # MB
             difficulty = np.random.uniform(0.8, 1.2)       # درصدی
-            output_size = np.random.uniform(5, 30)         # MB
+            # output_size = np.random.uniform(5, 30)         # MB
+            input_size = np.random.uniform(in_min, in_max)
+            output_size = np.random.uniform(out_min, out_max)
             kind = i + 1                                   # یکتاست، فرضی
             # deadline = np.random.randint(30, 100)          # عددی بین 30 تا 100
             deadline = np.random.randint(6, 16)  # عددی بین 6 تا 16

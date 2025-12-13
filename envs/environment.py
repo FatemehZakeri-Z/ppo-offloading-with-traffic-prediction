@@ -1,3 +1,4 @@
+# E:\PPO-new\envs\environment.py
 import copy
 import random
 import time
@@ -111,6 +112,9 @@ class RoadState(gym.Env):
         self.exec_trace = []
         self.queue_snapshots = []
 
+        self.episode_id = 0
+        self._log_episode_id = 0
+
         try:
             pred_csv = Path(r"E:\PPO-new\tools\data_prep\out\d07_2018_08\pred_month.csv")
             if not pred_csv.exists():
@@ -130,11 +134,20 @@ class RoadState(gym.Env):
         self.scale_trace = []
         self.flow_pred_trace = []
         self.flow_true_trace = []
+        # -------------------------
+        # Sensitivity knobs (for sweeps)
+        # -------------------------
+        self.deadline_scale = 1.0  # < 1 سخت‌تر، >1 راحت‌تر
+        self.load_scale = 1.0  # شدت ورود خودروها / بار سیستم
+        self.congestion_beta = 0.6  # شدت اثر ترافیک روی پهنای‌باند (قبلاً beta=0.6 ثابت بود)
+
         self.reset()
+
         self._obs_len = len(self.state)
         self.observation_space = spaces.Box(
             low=-1e9, high=1e9, shape=(self._obs_len,), dtype=np.float32
         )
+
 
     def reset(
             self,
@@ -149,6 +162,9 @@ class RoadState(gym.Env):
 
         self._timeslot.reset()
 
+        self.episode_id += 1
+        self._log_episode_id = self.episode_id
+
         self._cache_matrix = CacheStatus(rsu_number=self._config.rsu_number,
                                          max_function_kind=self._config.max_function_kind)
         self.request_history = []
@@ -162,7 +178,20 @@ class RoadState(gym.Env):
         total = sum(self.road_heat)
         self.road_heat = [heat / total for heat in self.road_heat]
         self.last_road_heat = self.road_heat
-        self._application = generate_random_application(num_tasks=10, seed=int(time.time()))
+        # self._application = generate_random_application(num_tasks=10, seed=int(time.time()))
+        in_min = float(getattr(self._config, "min_task_data_size", 10))
+        in_max = float(getattr(self._config, "max_task_data_size", 50))
+        # برای خروجی می‌تونی نسبت بذاری یا مستقیم رنج جدا تعریف کنی
+        out_min = 0.25 * in_min
+        out_max = 0.60 * in_max
+
+        self._application = generate_random_application(
+            num_tasks=10,
+            seed=int(time.time()),
+            in_min=in_min, in_max=in_max,
+            out_min=out_min, out_max=out_max
+        )
+
         now_slots = self._timeslot.get_now()
         dt = getattr(self._config, "time_slot_dt", 1.0)
         ready_tasks = self._application.get_ready_tasks(now_slots * dt)
@@ -193,6 +222,11 @@ class RoadState(gym.Env):
             min_task_data_size=self._config.min_task_data_size,
             seed=self._config.vehicle_seed
         )
+
+        # بعد از ساخت self._rsu_list در reset()
+        scale = float(getattr(self, "rsu_speed_scale", 1.0))
+        for rsu in self._rsu_list.get_rsu_list():
+            rsu._compute_speed = rsu._compute_speed * scale
 
         self._rsu_local_weight = []
         road_len = float(self._config.road_range)
@@ -264,7 +298,10 @@ class RoadState(gym.Env):
         self._t_idx = 0
         if self.pred is not None:
             self.predicted_flow = float(self.pred.get_flow(self._t_idx))
-            self.bandwidth_scale = float(self.pred.get_bandwidth_scale(self._t_idx, beta=0.6))
+            # self.bandwidth_scale = float(self.pred.get_bandwidth_scale(self._t_idx, beta=0.6))
+            self.bandwidth_scale = float(
+                self.pred.get_bandwidth_scale(self._t_idx, beta=float(getattr(self, "congestion_beta", 0.6))))
+
             actual0 = self._get_actual_flow(self._t_idx)
         else:
             self.predicted_flow = 0.0
@@ -285,6 +322,7 @@ class RoadState(gym.Env):
             low=-1e9, high=1e9, shape=(len(self.state),), dtype=np.float32
         )
         self.state = self._ensure_obs_size(self.state)
+
         # observation_space دیگر تغییر نمی‌دهیم چون با _obs_len قفل شده
         return np.array(self.state, dtype=np.float32)
 
@@ -432,7 +470,11 @@ class RoadState(gym.Env):
         # deadline = float(task.get_deadline())
         deadline_slots = float(task.get_deadline())
         dt = getattr(self._config, "time_slot_dt", 1.0)
-        deadline = deadline_slots * dt
+        # deadline = deadline_slots * dt
+        deadline = deadline_slots * dt * float(getattr(self, "deadline_scale", 1.0))
+
+        if random.random() < 0.0005:
+            print("deadline_scale=", getattr(self, "deadline_scale", None), "deadline=", deadline)
 
         # آماده بودن والدها
         s_ready_exec = 0.0
@@ -695,12 +737,25 @@ class RoadState(gym.Env):
 
         self._vehicle_list.delete_out_vehicle()
 
-        if self._config.vehicle_number[now] == 0:
+        # if self._config.vehicle_number[now] == 0:
+        #     pass
+        # elif self._vehicle_list.get_vehicle_number() + self._config.vehicle_number[now] > 100:
+        #     pass
+        # else:
+        #     self._vehicle_list.add_stay_vehicle(self._config.vehicle_number[now])
+
+        arrivals_raw = int(self._config.vehicle_number[now])
+
+        # apply load scale
+        arrivals = int(round(arrivals_raw * float(getattr(self, "load_scale", 1.0))))
+        arrivals = max(0, arrivals)
+
+        if arrivals == 0:
             pass
-        elif self._vehicle_list.get_vehicle_number() + self._config.vehicle_number[now] > 100:
+        elif self._vehicle_list.get_vehicle_number() + arrivals > 100:
             pass
         else:
-            self._vehicle_list.add_stay_vehicle(self._config.vehicle_number[now])
+            self._vehicle_list.add_stay_vehicle(arrivals)
 
         return self._vehicle_list, self._rsu_list
 
@@ -876,7 +931,8 @@ class RoadState(gym.Env):
                 c_global = 0.0
 
             # ---  ساخت scale مخصوص هر RSU ---
-            beta = 0.6  # شدت اثر ترافیک روی پهنای‌باند
+            # beta = 0.6  # شدت اثر ترافیک روی پهنای‌باند
+            beta = float(getattr(self, "congestion_beta", 0.6))
             self.bandwidth_scale_per_rsu = []
             if not hasattr(self, "_rsu_local_weight") or len(self._rsu_local_weight) != self._get_rsu_number():
                 self._rsu_local_weight = []
@@ -1126,7 +1182,9 @@ class RoadState(gym.Env):
                 import numpy as np
                 log_dir = getattr(self, "_log_dir", "./episode_logs")
                 os.makedirs(log_dir, exist_ok=True)
-                ep_id = len(self.delay_per_episode)
+                # ep_id = len(self.delay_per_episode)
+                ep_id = int(getattr(self, "_log_episode_id", getattr(self, "episode_id", 0)))
+
 
                 import csv
                 csv_path = os.path.join(log_dir, f"pred_series_ep{ep_id}.csv")
@@ -1180,7 +1238,10 @@ class RoadState(gym.Env):
         if self.pred is not None:
             try:
                 pf = float(self.pred.get_flow(self._t_idx))
-                sc = float(self.pred.get_bandwidth_scale(self._t_idx, beta=0.6))
+                # sc = float(self.pred.get_bandwidth_scale(self._t_idx, beta=0.6))
+                sc = float(
+                    self.pred.get_bandwidth_scale(self._t_idx, beta=float(getattr(self, "congestion_beta", 0.6))))
+
             except Exception:
                 pf, sc = 0.0, 1.0
             self.flow_pred_trace.append(pf)
